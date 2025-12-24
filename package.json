@@ -1,0 +1,49 @@
+{
+  "name": "Evangelism",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:renderer": "vite build",
+    "build:electron": "electron-builder",
+    "preview": "vite preview",
+    "electron": "electron electron/main.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^1.34.0",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^33.2.1",
+    "electron-builder": "^26.0.12",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.0"
+  },
+  "description": "Evangelism 桌面版",
+  "author": "Your Name",
+  "build": {
+    "appId": "com.Evangelism.app",
+    "productName": "Evangelism 对话草拟",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "profile.json",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    }
+  }
+}
