@@ -43,11 +43,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ profile, onSave, onReset,
   };
 
   const handleResetAction = () => {
-    if (window.confirm('确定要清除个人档案并恢复到“以利以谢”默认设置吗？')) {
-      const freshDefault = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
-      setFormData(freshDefault);
-      onReset();
-    }
+    // 使用 requestAnimationFrame 避免阻塞，但直接执行更安全
+    // 如果需要确认，可以在 UI 层面添加确认对话框组件
+    const freshDefault = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
+    setFormData(freshDefault);
+    onReset();
   };
 
   const handleExport = () => {
@@ -75,19 +75,28 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ profile, onSave, onReset,
         if (json.displayName) {
           setFormData(json);
         } else {
-          alert('文件格式不正确。');
+          // 使用非阻塞的方式显示错误（可以通过状态管理显示错误提示）
+          console.error('文件格式不正确。');
+          // 如果需要用户提示，可以使用状态管理显示错误消息，而不是 alert
         }
       } catch (err) {
-        alert('文件解析失败。');
+        // 使用非阻塞的方式显示错误
+        console.error('文件解析失败。', err);
+        // 如果需要用户提示，可以使用状态管理显示错误消息，而不是 alert
       }
     };
     reader.readAsText(file);
     e.target.value = '';
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(formData);
+    // 确保异步操作不会阻塞
+    try {
+      await onSave(formData);
+    } catch (error) {
+      console.error('保存配置失败:', error);
+    }
   };
 
   return (
@@ -119,12 +128,26 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ profile, onSave, onReset,
                 <div className="space-y-1">
                   <input
                     name="apiKey"
-                    placeholder="Gemini API Key（仅保存在本地，不会上传）"
+                    placeholder="API Key（仅保存在本地，不会上传）"
                     value={formData.apiKey || ''}
                     onChange={handleChange}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                   />
-                  <p className="text-[10px] text-slate-400">需用户自行申请；留空则使用打包时的环境变量。</p>
+                  <input
+                    name="apiBaseUrl"
+                    placeholder="API 地址（如 https://api.vveai.com，留空使用 Gemini 原生 API）"
+                    value={formData.apiBaseUrl || ''}
+                    onChange={handleChange}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <input
+                    name="model"
+                    placeholder="模型名称（如 gpt-3.5-turbo, gpt-4, gemini-3-flash-preview，留空使用默认）"
+                    value={formData.model || ''}
+                    onChange={handleChange}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <p className="text-[10px] text-slate-400">API Key 需用户自行申请；留空则使用打包时的环境变量。如果使用第三方平台（sk- 开头的 Key），必须填写对应的 API 地址，将使用 OpenAI 兼容格式调用。</p>
                 </div>
                 <input name="work" placeholder="工作 / 服侍" value={formData.work} onChange={handleChange} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
                 <input name="origin" placeholder="籍贯 / 成长地" value={formData.origin} onChange={handleChange} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none" />

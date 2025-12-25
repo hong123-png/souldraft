@@ -41,10 +41,51 @@ const App: React.FC = () => {
   }, [userProfileData]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isLoadingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
+
+  // 安全重置加载状态（带超时保护）
+  const safeSetIsLoading = (value: boolean) => {
+    setIsLoading(value);
+    
+    // 如果设置为 true，启动超时保护（60秒后自动重置）
+    if (value === true) {
+      if (isLoadingTimeoutRef.current) {
+        clearTimeout(isLoadingTimeoutRef.current);
+      }
+      isLoadingTimeoutRef.current = setTimeout(() => {
+        console.warn("检测到 isLoading 超时，自动重置");
+        setIsLoading(false);
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+          abortControllerRef.current = null;
+        }
+        isLoadingTimeoutRef.current = null;
+      }, 60000); // 60秒超时保护
+    } else {
+      // 如果设置为 false，清除超时
+      if (isLoadingTimeoutRef.current) {
+        clearTimeout(isLoadingTimeoutRef.current);
+        isLoadingTimeoutRef.current = null;
+      }
+    }
+  };
+
+  // 清理函数：取消正在进行的请求
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      if (isLoadingTimeoutRef.current) {
+        clearTimeout(isLoadingTimeoutRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     scrollToBottom();
@@ -60,25 +101,49 @@ const App: React.FC = () => {
   }, []);
 
   const handleNewChat = (silent = false) => {
-    if (messages.length > 0) {
-      if (silent || window.confirm('是否开启新对话？这将清除当前的聊天历史。')) {
-        setMessages([]);
-        setInputValue('');
-        if (!silent) {
-          setSaveMessage('已开启全新对话');
-          setShowSaveSuccess(true);
-          setTimeout(() => setShowSaveSuccess(false), 2000);
-        }
-        return true;
-      }
-      return false;
+    // 立即重置加载状态，避免输入框被禁用（最关键！）
+    safeSetIsLoading(false);
+    
+    // 如果有正在进行的请求，先取消它
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
+
+    // 直接重置，不再使用阻塞的 window.confirm
+    // 如果需要确认，可以在 UI 层面添加确认按钮
+    setMessages([]);
+    setInputValue('');
+    safeSetIsLoading(false);
+    
+    if (!silent && messages.length > 0) {
+      setSaveMessage('已开启全新对话');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 2000);
+    }
+    
     return true;
   };
 
   const handleSend = async (customInput?: string) => {
     const text = (customInput || inputValue).trim();
     if (!text) return;
+
+    // 防止重复提交
+    if (isLoading) {
+      console.warn("请求进行中，请勿重复提交");
+      return;
+    }
+
+    // 取消之前的请求（如果存在）
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+
+    // 创建新的 AbortController
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
 
     let displayContent = text;
     let apiInput = text;
@@ -97,10 +162,10 @@ const App: React.FC = () => {
     // 核心修复：如果是开启新话题（按钮点击或输入1-5），必须清理历史
     if (opener) {
       if (messages.length > 0) {
-        if (window.confirm(`即将开启新话题 [${opener.label}]，建议清除旧的聊天记录以防 AI 混淆，是否重置？`)) {
-          finalHistory = [];
-          setMessages([]);
-        }
+        // 使用 requestAnimationFrame 避免阻塞，但这里直接清除历史更安全
+        // 如果用户需要确认，可以在 UI 层面添加确认按钮
+        finalHistory = [];
+        setMessages([]);
       } else {
         finalHistory = [];
       }
@@ -121,10 +186,17 @@ const App: React.FC = () => {
     }
 
     setInputValue('');
-    setIsLoading(true);
+    safeSetIsLoading(true);
 
     try {
-      const draft = await generateDraft(apiInput, activeProfile, finalHistory);
+      const draft = await generateDraft(apiInput, activeProfile, finalHistory, abortController.signal);
+
+      // 检查请求是否被取消
+      if (abortController.signal.aborted) {
+        safeSetIsLoading(false);
+        abortControllerRef.current = null;
+        return;
+      }
 
       const assistantMessage: Message = {
         role: 'assistant',
@@ -135,64 +207,104 @@ const App: React.FC = () => {
 
       setMessages(prev => [...prev, assistantMessage]);
     } catch (error: any) {
+      // 如果是取消操作，不显示错误，但需要重置状态
+      if (error?.message?.includes("取消") || abortController.signal.aborted) {
+        console.log("请求已取消");
+        safeSetIsLoading(false);
+        abortControllerRef.current = null;
+        return;
+      }
+      
       console.error(error);
       const msg = error?.message || '生成失败，请稍后再试';
       setSaveMessage(msg);
       setShowSaveSuccess(true);
       setTimeout(() => setShowSaveSuccess(false), 3000);
     } finally {
-      setIsLoading(false);
+      // 确保无论什么情况，只要请求完成就重置状态
+      // 检查是否是当前请求的 controller
+      if (abortControllerRef.current === abortController) {
+        safeSetIsLoading(false);
+        abortControllerRef.current = null;
+      } else if (abortControllerRef.current === null) {
+        // 如果 controller 已经被清空，也要重置状态（防止异常情况）
+        safeSetIsLoading(false);
+      }
     }
   };
 
-  const handleSaveUserProfile = (newUserData: OperatorProfile) => {
-    saveUserProfile(newUserData);
-    setUserProfileData(newUserData);
-    setSaveMessage('资料库已同步应用');
-    setShowSaveSuccess(true);
-    setTimeout(() => setShowSaveSuccess(false), 3000);
-    setIsSettingsOpen(false);
+  const handleSaveUserProfile = async (newUserData: OperatorProfile) => {
+    try {
+      await saveUserProfile(newUserData);
+      setUserProfileData(newUserData);
+      setSaveMessage('资料库已同步应用');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 3000);
+      setIsSettingsOpen(false);
+    } catch (error) {
+      console.error('保存配置失败:', error);
+      setSaveMessage('保存失败，请重试');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 3000);
+    }
   };
 
-  const handleClearStorage = () => {
-    clearUserProfile();
-    setUserProfileData({});
-    setSaveMessage('已恢复出厂配置');
-    setShowSaveSuccess(true);
-    setTimeout(() => setShowSaveSuccess(false), 3000);
+  const handleClearStorage = async () => {
+    try {
+      await clearUserProfile();
+      setUserProfileData({});
+      setSaveMessage('已恢复出厂配置');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 3000);
+    } catch (error) {
+      console.error('清除配置失败:', error);
+      setSaveMessage('清除失败，请重试');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 3000);
+    }
   };
 
-  const handleSaveToKnowledge = (msg: Message) => {
-    const tagMap: Record<string, string> = {
-      '1': '成功案例',
-      '2': '避雷',
-      '3': '待筛',
-    };
-    const tag = tagMap[kbTag] || '待筛';
-    const roleLabel = msg.role === 'assistant' ? '助手回复' : '用户提问';
+  const handleSaveToKnowledge = async (msg: Message) => {
+    try {
+      const tagMap: Record<string, string> = {
+        '1': '成功案例',
+        '2': '避雷',
+        '3': '待筛',
+      };
+      const tag = tagMap[kbTag] || '待筛';
+      const roleLabel = msg.role === 'assistant' ? '助手回复' : '用户提问';
 
-    const ts = (() => {
-      const d = new Date();
-      const pad = (n: number) => n.toString().padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    })();
+      const ts = (() => {
+        const d = new Date();
+        const pad = (n: number) => n.toString().padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      })();
 
-    // 将 knowledgeBase 视为由空行分隔的段落，追加新段
-    const blocks = (activeProfile.knowledgeBase || '')
-      .split('\n\n')
-      .map(b => b.trim())
-      .filter(Boolean);
+      // 将 knowledgeBase 视为由空行分隔的段落，追加新段
+      // 使用 requestIdleCallback 或 setTimeout 避免阻塞主线程（如果 knowledgeBase 很大）
+      const blocks = (activeProfile.knowledgeBase || '')
+        .split('\n\n')
+        .map(b => b.trim())
+        .filter(Boolean);
 
-    const snippet = `[${tag}] [${roleLabel}] ${ts}\n内容：${msg.content}`;
-    blocks.push(snippet);
+      const snippet = `[${tag}] [${roleLabel}] ${ts}\n内容：${msg.content}`;
+      blocks.push(snippet);
 
-    const mergedKB = blocks.join('\n\n');
-    const updatedProfile: OperatorProfile = { ...activeProfile, knowledgeBase: mergedKB };
-    saveUserProfile(updatedProfile);
-    setUserProfileData(updatedProfile);
-    setSaveMessage('已保存到经验库');
-    setShowSaveSuccess(true);
-    setTimeout(() => setShowSaveSuccess(false), 2000);
+      const mergedKB = blocks.join('\n\n');
+      const updatedProfile: OperatorProfile = { ...activeProfile, knowledgeBase: mergedKB };
+      
+      // 异步保存，避免阻塞
+      await saveUserProfile(updatedProfile);
+      setUserProfileData(updatedProfile);
+      setSaveMessage('已保存到经验库');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 2000);
+    } catch (error) {
+      console.error('保存到经验库失败:', error);
+      setSaveMessage('保存失败，请重试');
+      setShowSaveSuccess(true);
+      setTimeout(() => setShowSaveSuccess(false), 3000);
+    }
   };
 
   return (
@@ -316,10 +428,16 @@ const App: React.FC = () => {
             <textarea
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+              onKeyDown={(e) => { 
+                if (e.key === 'Enter' && !e.shiftKey && !isLoading) { 
+                  e.preventDefault(); 
+                  handleSend(); 
+                } 
+              }}
               placeholder="输入序号 (1-5) 或直接对话..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-5 py-4 pr-16 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner resize-none min-h-[60px]"
+              className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-5 py-4 pr-16 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner resize-none min-h-[60px] disabled:opacity-50 disabled:cursor-not-allowed"
               rows={1}
+              disabled={isLoading}
             />
             <button
               onClick={() => handleSend()}

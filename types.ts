@@ -9,7 +9,9 @@ export interface OperatorProfile {
   displayName: string;
   codename: string;
   identityBrief: string;
-  apiKey?: string; // 可选：用户自定义 Gemini API Key
+  apiKey?: string; // 可选：用户自定义 API Key
+  apiBaseUrl?: string; // 可选：自定义 API 地址（如 https://api.vveai.com）
+  model?: string; // 可选：模型名称（如 gpt-3.5-turbo, gpt-4, gemini-3-flash-preview 等）
   work: string;
   origin: string;
   edu: string;
